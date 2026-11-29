@@ -1,0 +1,13 @@
+# R environment
+.Rhistory
+.RData
+.Rproj.user/
+
+# Large binary files (>10MB)
+data/raw/nogueira_2019_table_s2.xlsx
+data/reference/Silva_etal_2022_Analises_Ecologicas_no_R.pdf
+
+# OS generated
+Thumbs.db
+Desktop.ini
+.DS_Store
