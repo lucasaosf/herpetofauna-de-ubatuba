@@ -16,3 +16,10 @@ manuscrito_herpetofauna_ubatuba.md
 Thumbs.db
 Desktop.ini
 .DS_Store
+
+# Scripts anteriores modularizados
+01_download_dados.R
+02_limpeza_curadoria.R
+03_enriquecimento_ambiental_status.R
+04_analises_ecologicas_figuras.R
+05_tabelas_manuscrito.R
