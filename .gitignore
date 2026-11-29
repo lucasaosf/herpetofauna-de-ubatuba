@@ -3,11 +3,16 @@
 .RData
 .Rproj.user/
 
-# Large binary files (>10MB)
-data/raw/nogueira_2019_table_s2.xlsx
-data/reference/Silva_etal_2022_Analises_Ecologicas_no_R.pdf
+# Excluir dados, tabelas, figuras e documentos do repositório de códigos
+data/
+tables/
+figures/
+*.docx
+*.xlsx
+*.csv
+manuscrito_herpetofauna_ubatuba.md
 
-# OS generated
+# Sistema operacional
 Thumbs.db
 Desktop.ini
 .DS_Store
