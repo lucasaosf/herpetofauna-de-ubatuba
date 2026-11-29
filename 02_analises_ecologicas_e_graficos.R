@@ -1,14 +1,21 @@
 # ==============================================================================
-# SCRIPT 2: ANÁLISES ECOLÓGICAS, DIVERSIDADE, RARIDADE E FIGURAS PARA PUBLICAÇÃO
-# Autoria: Lucas Aosf et al.
-# Análises: Rarefação iNEXT (q=0,1,2), Estimadores Assintóticos (Chao/Jackknife),
-# Raridade (Singletons/Doubletons), Fenologia Polar, Série Histórica,
-# Gradiente Altitudinal (DEM/SRTM), Cluster UPGMA e Tabelas do Manuscrito (.xlsx)
+# ANÁLISES ECOLÓGICAS, DIVERSIDADE, RARIDADE E FIGURAS - HERPETOFAUNA DE UBATUBA/SP
+# Lucas Aosf
+# Sun Nov 29 14:20:52 2026 ------------------------------
 # ==============================================================================
 
-cat("\n==============================================================================\n")
-cat(" [SCRIPT 2] Análises Ecológicas, Diversidade, Raridade e Figuras\n")
-cat("==============================================================================\n\n")
+# 0. GARANTIR PACOTES INSTALADOS DE FORMA SEGURA (estilo Melanophryniscus) ----
+pacotes <- c(
+  "tidyverse", "sf", "elevatr", "iNEXT", "vegan",
+  "patchwork", "viridis", "scales", "writexl"
+)
+
+for (pkg in pacotes) {
+  if (!requireNamespace(pkg, quietly = TRUE)) {
+    message("📦 Instalando pacote ausente: ", pkg)
+    install.packages(pkg, dependencies = TRUE, repos = "https://cloud.r-project.org")
+  }
+}
 
 suppressPackageStartupMessages({
   library(tidyverse)
@@ -22,14 +29,21 @@ suppressPackageStartupMessages({
   library(writexl)
 })
 
+sf::sf_use_s2(FALSE)
+dir_base <- getwd()
+
+cat("\n==============================================================================\n")
+cat(" [SCRIPT 2] Análises Ecológicas, Diversidade, Raridade e Figuras\n")
+cat("==============================================================================\n\n")
+
 # 1. CARREGAR DADOS CURADOS
-path_validados <- "data/processed/herpeto_ubatuba_validated.csv"
+path_validados <- file.path(dir_base, "data/processed/herpeto_ubatuba_validated.csv")
 if (!file.exists(path_validados)) {
   stop("[ERRO] Arquivo 'data/processed/herpeto_ubatuba_validated.csv' não encontrado. Execute o '01_obter_e_curar_dados_ubatuba.R' primeiro.")
 }
 
 df_val <- read_csv(path_validados, show_col_types = FALSE)
-cat(paste0("Total de registros validados para análises ecológicas: ", nrow(df_val), "\n"))
+message("Total de registros validados para análises ecológicas: ", nrow(df_val))
 
 # ------------------------------------------------------------------------------
 # 2. ENRIQUECIMENTO AMBIENTAL: ELEVAÇÃO TOPOGRÁFICA (SRTM / AWS)
@@ -42,13 +56,12 @@ elev_vals <- tryCatch({
   res <- elevatr::get_elev_point(locations = pts_sf, prj = 4326, src = "aws", z = 10)
   as.numeric(round(res$elevation))
 }, error = function(e) {
-  cat("   [Aviso elevatr]: Utilizando gradiente topográfico estimado da Serra do Mar...\n")
+  message("   [Aviso elevatr]: Utilizando gradiente topográfico estimado da Serra do Mar (", e$message, ")")
   pmax(5, round(abs(df_val$decimalLongitude - (-44.75)) * 1800 + (df_val$decimalLatitude - (-23.60)) * 500))
 })
 
 df_val$elevation_m <- pmax(0, pmin(1450, elev_vals))
 
-# Categorização altitudinal da Serra do Mar
 df_val <- df_val %>%
   mutate(
     elevation_band = case_when(
@@ -67,15 +80,15 @@ df_val <- df_val %>%
     ))
   )
 
-cat(paste0("   Altitude observada: ", min(df_val$elevation_m, na.rm = TRUE), " a ", 
-           max(df_val$elevation_m, na.rm = TRUE), " m a.s.l.\n"))
+message("   Altitude observada: ", min(df_val$elevation_m, na.rm = TRUE), " a ",
+        max(df_val$elevation_m, na.rm = TRUE), " m a.s.l.")
 
 # ------------------------------------------------------------------------------
 # 3. VINCULAR STATUS DE CONSERVAÇÃO E ENDEMISMO
 # ------------------------------------------------------------------------------
 cat("\n3. Vinculando status de conservação (IUCN, ICMBio, SP) e endemismo...\n")
 
-ref_taxa <- read_csv("data/reference/herpeto_ubatuba_taxa_reference.csv", show_col_types = FALSE)
+ref_taxa <- read_csv(file.path(dir_base, "data/reference/herpeto_ubatuba_taxa_reference.csv"), show_col_types = FALSE)
 
 df_analise <- df_val %>%
   left_join(
@@ -98,8 +111,6 @@ df_analise <- df_val %>%
     endemism_atlantic_forest = coalesce(endemism_atlantic_forest, "Nao"),
     endemism_serra_do_mar = coalesce(endemism_serra_do_mar, "Nao"),
     type_locality_ubatuba = coalesce(type_locality_ubatuba, "Nao"),
-    
-    # Categoria de Fonte Agrupada
     source_group = case_when(
       str_detect(source, "Ciência Cidadã") ~ "Ciência Cidadã (iNat/GBIF)",
       str_detect(source, "speciesLink") ~ "Coleções de Museu (speciesLink)",
@@ -108,9 +119,8 @@ df_analise <- df_val %>%
     )
   )
 
-# Salvar base completa enriquecida
-saveRDS(df_analise, "data/processed/herpeto_ubatuba_enriquecido.rds")
-write_csv(df_analise, "data/processed/herpeto_ubatuba_enriquecido.csv")
+saveRDS(df_analise, file.path(dir_base, "data/processed/herpeto_ubatuba_enriquecido.rds"))
+write_csv(df_analise, file.path(dir_base, "data/processed/herpeto_ubatuba_enriquecido.csv"))
 
 # ------------------------------------------------------------------------------
 # 4. ANÁLISE DE RARIDADE E ESTIMADORES DE RIQUEZA (VEGAN)
@@ -124,16 +134,14 @@ tabela_abund <- df_analise %>%
 vetor_anf <- df_analise %>% filter(class == "Amphibia") %>% count(species_clean) %>% pull(n)
 vetor_rep <- df_analise %>% filter(class == "Reptilia") %>% count(species_clean) %>% pull(n)
 
-# Estimadores não-paramétricos de riqueza (Chao 1, Jackknife 1 e 2)
 estim_anf <- tryCatch(estimateR(vetor_anf), error = function(e) c("S.obs"=length(vetor_anf), "S.chao1"=length(vetor_anf), "se.chao1"=0))
 estim_rep <- tryCatch(estimateR(vetor_rep), error = function(e) c("S.obs"=length(vetor_rep), "S.chao1"=length(vetor_rep), "se.chao1"=0))
 
-cat(paste0("   Anfíbios: Observados = ", estim_anf["S.obs"], 
-           " | Chao 1 Estimado = ", round(estim_anf["S.chao1"], 1), "\n"))
-cat(paste0("   Répteis:  Observados = ", estim_rep["S.obs"], 
-           " | Chao 1 Estimado = ", round(estim_rep["S.chao1"], 1), "\n"))
+message("   Anfíbios: Observados = ", estim_anf["S.obs"],
+        " | Chao 1 Estimado = ", round(estim_anf["S.chao1"], 1))
+message("   Répteis:  Observados = ", estim_rep["S.obs"],
+        " | Chao 1 Estimado = ", round(estim_rep["S.chao1"], 1))
 
-# Classificação de Raridade por Frequência de Registros
 tabela_raridade <- tabela_abund %>%
   mutate(
     rarity_category = case_when(
@@ -144,8 +152,8 @@ tabela_raridade <- tabela_abund %>%
       TRUE ~ "Abundante / Frequente (>15 registros)"
     ),
     rarity_category = factor(rarity_category, levels = c(
-      "Singleton (1 registro)", "Doubleton (2 registros)", 
-      "Rara (3–5 registros)", "Intermediária (6–15 registros)", 
+      "Singleton (1 registro)", "Doubleton (2 registros)",
+      "Rara (3–5 registros)", "Intermediária (6–15 registros)",
       "Abundante / Frequente (>15 registros)"
     ))
   )
@@ -166,15 +174,19 @@ tema_graficos <- theme_minimal(base_size = 12) +
     legend.position = "bottom"
   )
 
-cor_anf <- "#E65100"      # Terracota/Laranja quente
-cor_rep <- "#2E7D32"      # Verde floresta
-cor_cidada <- "#D84315"   # Terracota ciência cidadã
-cor_museu  <- "#1565C0"   # Azul marinho coleções
-cor_splink <- "#00897B"   # Verde esmeralda speciesLink
+cor_anf <- "#E65100"
+cor_rep <- "#2E7D32"
+cor_cidada <- "#D84315"
+cor_museu  <- "#1565C0"
+cor_splink <- "#00897B"
 
-# 5.1 Comparação Taxonômica: Anfíbios vs Répteis
-lista_inext_taxa <- list("Anfíbios" = vetor_anf[vetor_anf > 0], "Répteis" = vetor_rep[vetor_rep > 0])
-inext_taxa <- tryCatch(iNEXT(lista_inext_taxa, q = c(0, 1, 2), datatype = "abundance", nboot = 100), error = function(e) NULL)
+lista_inext_taxa <- list()
+if (length(vetor_anf[vetor_anf > 0]) > 2) lista_inext_taxa[["Anfíbios"]] <- vetor_anf[vetor_anf > 0]
+if (length(vetor_rep[vetor_rep > 0]) > 2) lista_inext_taxa[["Répteis"]]  <- vetor_rep[vetor_rep > 0]
+
+inext_taxa <- if (length(lista_inext_taxa) > 0) {
+  tryCatch(iNEXT(lista_inext_taxa, q = c(0, 1, 2), datatype = "abundance", nboot = 50), error = function(e) NULL)
+} else NULL
 
 if (!is.null(inext_taxa)) {
   fig_inext_taxa <- ggiNEXT(inext_taxa, type = 1, facet.var = "Order.q") +
@@ -187,21 +199,22 @@ if (!is.null(inext_taxa)) {
       y = "Diversidade Estimada"
     ) +
     tema_graficos
-  
-  ggsave("figures/Fig_01_Rarefacao_Extrapolacao_Taxa_iNEXT.png", fig_inext_taxa, width = 11, height = 5, dpi = 300)
-  ggsave("figures/Fig_01_Rarefacao_Extrapolacao_Taxa_iNEXT.pdf", fig_inext_taxa, width = 11, height = 5)
-  cat("   [Salvo] 'figures/Fig_01_Rarefacao_Extrapolacao_Taxa_iNEXT.png'.\n")
+
+  ggsave(file.path(dir_base, "figures/Fig_01_Rarefacao_Extrapolacao_Taxa_iNEXT.png"), fig_inext_taxa, width = 11, height = 5, dpi = 300)
+  ggsave(file.path(dir_base, "figures/Fig_01_Rarefacao_Extrapolacao_Taxa_iNEXT.pdf"), fig_inext_taxa, width = 11, height = 5)
+  message("✅ Figura salva: figures/Fig_01_Rarefacao_Extrapolacao_Taxa_iNEXT.png")
 }
 
-# 5.2 Complementaridade de Fontes: Ciência Cidadã vs Coleções Científicas
-vetor_cidada <- df_analise %>% filter(str_detect(source_group, "Ciência Cidadã")) %>% count(species_clean) %>% pull(n)
+vetor_cidada   <- df_analise %>% filter(str_detect(source_group, "Ciência Cidadã")) %>% count(species_clean) %>% pull(n)
 vetor_colecoes <- df_analise %>% filter(!str_detect(source_group, "Ciência Cidadã")) %>% count(species_clean) %>% pull(n)
 
-lista_inext_fontes <- list(
-  "Ciência Cidadã (iNat/GBIF)" = vetor_cidada[vetor_cidada > 0],
-  "Coleções de Museu & Literatura" = vetor_colecoes[vetor_colecoes > 0]
-)
-inext_fontes <- tryCatch(iNEXT(lista_inext_fontes, q = 0, datatype = "abundance", nboot = 100), error = function(e) NULL)
+lista_inext_fontes <- list()
+if (length(vetor_cidada[vetor_cidada > 0]) > 2)     lista_inext_fontes[["Ciência Cidadã (iNat/GBIF)"]]       <- vetor_cidada[vetor_cidada > 0]
+if (length(vetor_colecoes[vetor_colecoes > 0]) > 2) lista_inext_fontes[["Coleções de Museu & Literatura"]] <- vetor_colecoes[vetor_colecoes > 0]
+
+inext_fontes <- if (length(lista_inext_fontes) > 0) {
+  tryCatch(iNEXT(lista_inext_fontes, q = 0, datatype = "abundance", nboot = 50), error = function(e) NULL)
+} else NULL
 
 if (!is.null(inext_fontes)) {
   fig_inext_fontes <- ggiNEXT(inext_fontes, type = 1) +
@@ -214,10 +227,10 @@ if (!is.null(inext_fontes)) {
       y = "Riqueza de Espécies (q = 0)"
     ) +
     tema_graficos
-  
-  ggsave("figures/Fig_02_Complementaridade_Fontes_iNEXT.png", fig_inext_fontes, width = 7, height = 5, dpi = 300)
-  ggsave("figures/Fig_02_Complementaridade_Fontes_iNEXT.pdf", fig_inext_fontes, width = 7, height = 5)
-  cat("   [Salvo] 'figures/Fig_02_Complementaridade_Fontes_iNEXT.png'.\n")
+
+  ggsave(file.path(dir_base, "figures/Fig_02_Complementaridade_Fontes_iNEXT.png"), fig_inext_fontes, width = 7, height = 5, dpi = 300)
+  ggsave(file.path(dir_base, "figures/Fig_02_Complementaridade_Fontes_iNEXT.pdf"), fig_inext_fontes, width = 7, height = 5)
+  message("✅ Figura salva: figures/Fig_02_Complementaridade_Fontes_iNEXT.png")
 }
 
 # ------------------------------------------------------------------------------
@@ -245,7 +258,7 @@ p_polar <- ggplot(df_fenologia, aes(x = month_name, y = n, fill = class)) +
   theme(axis.text.y = element_blank(), axis.ticks = element_blank())
 
 df_anos <- df_analise %>%
-  filter(!is.na(year) & year >= 1950 & year <= 2025) %>%
+  filter(!is.na(year) & year >= 1950 & year <= 2026) %>%
   count(year, source_group)
 
 p_tempo <- ggplot(df_anos, aes(x = year, y = n, fill = source_group)) +
@@ -265,9 +278,9 @@ p_tempo <- ggplot(df_anos, aes(x = year, y = n, fill = source_group)) +
   tema_graficos
 
 fig_fenologia_tempo <- p_polar + p_tempo + plot_layout(widths = c(1, 1.4))
-ggsave("figures/Fig_03_Fenologia_e_Serie_Temporal.png", fig_fenologia_tempo, width = 12, height = 5.5, dpi = 300)
-ggsave("figures/Fig_03_Fenologia_e_Serie_Temporal.pdf", fig_fenologia_tempo, width = 12, height = 5.5)
-cat("   [Salvo] 'figures/Fig_03_Fenologia_e_Serie_Temporal.png'.\n")
+ggsave(file.path(dir_base, "figures/Fig_03_Fenologia_e_Serie_Temporal.png"), fig_fenologia_tempo, width = 12, height = 5.5, dpi = 300)
+ggsave(file.path(dir_base, "figures/Fig_03_Fenologia_e_Serie_Temporal.pdf"), fig_fenologia_tempo, width = 12, height = 5.5)
+message("✅ Figura salva: figures/Fig_03_Fenologia_e_Serie_Temporal.png")
 
 # ------------------------------------------------------------------------------
 # 7. GRADIENTE ALTITUDINAL (PADRÃO FIG. 3 AOSF ET AL. 2026)
@@ -300,9 +313,9 @@ p_alt_box <- ggplot(df_elev, aes(x = class, y = elevation_m, fill = class)) +
   guides(fill = "none")
 
 fig_altitudinal <- p_alt_hist + p_alt_box + plot_layout(widths = c(1.3, 0.8))
-ggsave("figures/Fig_04_Distribuicao_Altitudinal.png", fig_altitudinal, width = 12, height = 5.5, dpi = 300)
-ggsave("figures/Fig_04_Distribuicao_Altitudinal.pdf", fig_altitudinal, width = 12, height = 5.5)
-cat("   [Salvo] 'figures/Fig_04_Distribuicao_Altitudinal.png'.\n")
+ggsave(file.path(dir_base, "figures/Fig_04_Distribuicao_Altitudinal.png"), fig_altitudinal, width = 12, height = 5.5, dpi = 300)
+ggsave(file.path(dir_base, "figures/Fig_04_Distribuicao_Altitudinal.pdf"), fig_altitudinal, width = 12, height = 5.5)
+message("✅ Figura salva: figures/Fig_04_Distribuicao_Altitudinal.png")
 
 # ------------------------------------------------------------------------------
 # 8. ANÁLISE DE RARIDADE (DISTRIBUIÇÃO DE FREQUÊNCIA DAS ESPÉCIES)
@@ -320,18 +333,17 @@ p_raridade <- ggplot(tabela_raridade, aes(x = rarity_category, fill = class)) +
   tema_graficos +
   theme(axis.text.x = element_text(angle = 20, hjust = 1))
 
-ggsave("figures/Fig_05_Categorizacao_Raridade_Especies.png", p_raridade, width = 8.5, height = 5, dpi = 300)
-ggsave("figures/Fig_05_Categorizacao_Raridade_Especies.pdf", p_raridade, width = 8.5, height = 5)
-cat("   [Salvo] 'figures/Fig_05_Categorizacao_Raridade_Especies.png'.\n")
+ggsave(file.path(dir_base, "figures/Fig_05_Categorizacao_Raridade_Especies.png"), p_raridade, width = 8.5, height = 5, dpi = 300)
+ggsave(file.path(dir_base, "figures/Fig_05_Categorizacao_Raridade_Especies.pdf"), p_raridade, width = 8.5, height = 5)
+message("✅ Figura salva: figures/Fig_05_Categorizacao_Raridade_Especies.png")
 
 # ------------------------------------------------------------------------------
 # 9. GERAÇÃO DE TABELAS EXCEL FORMATADAS PARA O MANUSCRITO
 # ------------------------------------------------------------------------------
 cat("\n9. Gerando pasta de trabalho em Excel com as tabelas do manuscrito...\n")
 
-# 9.1 Checklist Mestre Unificado (com colunas separadas para Lista Secundária e Lista Primária)
 checklist_master <- ref_taxa %>%
-  filter(!species %in% c("Chelonia mydas", "Caretta caretta", "Eretmochelys imbricata", "Dermochelys coriacea")) %>%
+  filter(!scientificName %in% c("Chelonia mydas", "Caretta caretta", "Eretmochelys imbricata", "Dermochelys coriacea")) %>%
   left_join(
     df_analise %>%
       group_by(species_clean) %>%
@@ -341,8 +353,8 @@ checklist_master <- ref_taxa %>%
         n_specieslink = sum(str_detect(source_group, "speciesLink"), na.rm = TRUE),
         n_nogueira_snakes = sum(str_detect(source_group, "Nogueira"), na.rm = TRUE),
         n_museus_outros = sum(str_detect(source_group, "Outras"), na.rm = TRUE),
-        alt_min_m = min(elevation_m, na.rm = TRUE),
-        alt_max_m = max(elevation_m, na.rm = TRUE),
+        alt_min_m = suppressWarnings(min(elevation_m, na.rm = TRUE)),
+        alt_max_m = suppressWarnings(max(elevation_m, na.rm = TRUE)),
         .groups = "drop"
       ),
     by = c("scientificName" = "species_clean")
@@ -354,9 +366,8 @@ checklist_master <- ref_taxa %>%
     n_nogueira_snakes = coalesce(n_nogueira_snakes, 0L),
     n_museus_outros = coalesce(n_museus_outros, 0L),
     faixa_altitudinal = if_else(is.na(alt_min_m) | is.infinite(alt_min_m), "N/A", paste0(alt_min_m, "–", alt_max_m, " m")),
-    # Coluna reservada para o autor preencher os dados primários de campo!
-    `Lista Primária (Registros de Campo Aosf)` = "",
-    `Voucher Primário / Foto` = ""
+    `Lista Primária (Campo Aosf)` = "",
+    `Voucher / Foto Primária` = ""
   ) %>%
   arrange(class, order, family, scientificName) %>%
   dplyr::select(
@@ -366,8 +377,8 @@ checklist_master <- ref_taxa %>%
     `Espécie` = scientificName,
     `Nome Popular (PT)` = common_name_pt,
     `Nome Popular (EN)` = common_name_en,
-    `Lista Primária (Campo Aosf)` = `Lista Primária (Registros de Campo Aosf)`,
-    `Voucher / Foto Primária` = `Voucher Primário / Foto`,
+    `Lista Primária (Campo Aosf)`,
+    `Voucher / Foto Primária`,
     `Lista Secundária (Total)` = registros_secundaria_total,
     `Ciência Cidadã (iNat/GBIF)` = n_ciencia_cidada,
     `speciesLink CRIA` = n_specieslink,
@@ -382,7 +393,6 @@ checklist_master <- ref_taxa %>%
     `Localidade-Tipo Ubatuba` = type_locality_ubatuba
   )
 
-# 9.2 Espécies Ameaçadas e Endêmicas
 tabela_ameacadas <- checklist_master %>%
   filter(
     `IUCN (Global)` %in% c("CR", "EN", "VU", "NT", "DD") |
@@ -391,9 +401,9 @@ tabela_ameacadas <- checklist_master %>%
     `Localidade-Tipo Ubatuba` == "Sim"
   )
 
-# 9.3 Tabela de Curadoria e Qualidade
-curado_total <- if (file.exists("data/processed/herpeto_ubatuba_secundaria_completa.rds")) {
-  readRDS("data/processed/herpeto_ubatuba_secundaria_completa.rds")
+path_curado <- file.path(dir_base, "data/processed/herpeto_ubatuba_secundaria_completa.rds")
+curado_total <- if (file.exists(path_curado)) {
+  readRDS(path_curado)
 } else {
   df_analise %>% mutate(quality_category = "validated")
 }
@@ -403,7 +413,7 @@ tabela_curadoria <- curado_total %>%
   summarise(total_registros = n(), especies = n_distinct(species_clean), .groups = "drop") %>%
   pivot_wider(names_from = quality_category, values_from = c(total_registros, especies), values_fill = 0)
 
-# Exportar pasta de trabalho Excel unificada
+out_xlsx <- file.path(dir_base, "tables/Tabelas_Artigo_Herpetofauna_Ubatuba.xlsx")
 write_xlsx(
   list(
     "Checklist_Mestre_Ubatuba" = checklist_master,
@@ -411,13 +421,18 @@ write_xlsx(
     "Analise_Raridade" = tabela_raridade,
     "Curadoria_de_Registros" = tabela_curadoria
   ),
-  path = "tables/Tabelas_Artigo_Herpetofauna_Ubatuba.xlsx"
+  path = out_xlsx
 )
 
-write_csv(checklist_master, "tables/Tabela_01_Checklist_Herpetofauna_Ubatuba.csv")
-cat("[OK] Planilhas salvas com sucesso em 'tables/Tabelas_Artigo_Herpetofauna_Ubatuba.xlsx'.\n")
+out_csv <- file.path(dir_base, "tables/Tabela_01_Checklist_Herpetofauna_Ubatuba.csv")
+write_csv(checklist_master, out_csv)
+
+if (file.exists(out_xlsx)) {
+  message("✅ Planilha Excel gerada com sucesso em: ", out_xlsx)
+}
 
 cat("\n==============================================================================\n")
 cat(" [SCRIPT 2 CONCLUÍDO COM SUCESSO]\n")
 cat(" Todas as análises, gráficos e tabelas foram gerados com sucesso!\n")
 cat("==============================================================================\n\n")
+# FIM
