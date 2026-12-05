@@ -14,7 +14,8 @@ Este repositório contém exclusivamente os **scripts e códigos em R** desenvol
 | **`00_setup_dependencies.R`** | Verificação e instalação automatizada de todos os pacotes necessários do CRAN (`tidyverse`, `sf`, `geobr`, `rgbif`, `rinat`, `httr2`, `jsonlite`, `CoordinateCleaner`, `elevatr`, `iNEXT`, `vegan`, etc.). |
 | **`01_obter_e_curar_dados_ubatuba.R`** | **Script 1:** Conecta às APIs do GBIF, iNaturalist e speciesLink (CRIA), integra dados históricos de serpentes (Nogueira et al. 2019), descarta tartarugas marinhas/serpentes pelágicas, realiza deduplicação cruzada de vouchers e classifica os registros nas 4 categorias de qualidade (Aosf et al. 2026: *validated*, *centroid*, *without_coordinates*, *invalidated*). Gera a camada de pontos pronta para o QGIS. |
 | **`02_analises_ecologicas_e_graficos.R`** | **Script 2:** Realiza a extração altitudinal (DEM SRTM/AWS via `elevatr`), modelagem de rarefação e extrapolação por Números de Hill ($q = 0, 1, 2$) via `iNEXT`, estimadores não-paramétricos de riqueza (Chao 1, Jackknife), análise de raridade (*singletons* e *doubletons*), fenologia sazonal circular polar (`coord_polar`), série temporal histórica e exportação das tabelas formatadas do manuscrito. |
-| **`03_mapa_rayshader_ubatuba.R`** | **Script 3 (Mapa 3D Rayshader):** Gera o mapa 3D em perspectiva da Serra do Mar e das grandes porções de Mata Atlântica de Ubatuba (imagem de satélite + Unidades de Conservação + limite municipal), destacando em 3D os pontos de encontro e coleta das espécies, além de uma versão ortogonal 2D pronta para publicação. |
+| **`03_mapa_rayshader_ubatuba.R`** | **Script 3 (Mapa 3D Cobertura Florestal - Rayshader):** Gera o mapa 3D recortado no limite oficial de Ubatuba (estilo *Forest Cover Map*, gradiente creme–ocre–verde), evidenciando o relevo da Serra do Mar e as porções de Mata Atlântica até o mar, com versão adicional contendo os pontos de encontro/coleta. |
+| **`04_mapa_rayshader_riqueza_amostragem.R`** | **Script 4 (Mapa 3D Riqueza por Área de Amostragem):** Para uso após consolidação da Lista Primária + Secundária; gera colunas 3D hexagonais proporcionais à contagem de espécies por área amostrada em Ubatuba. |
 
 ---
 
@@ -32,8 +33,11 @@ source("01_obter_e_curar_dados_ubatuba.R")
 # 3. Executar as análises de diversidade, rarefação, fenologia, altimetria e tabelas
 source("02_analises_ecologicas_e_graficos.R")
 
-# 4. Gerar o mapa 3D e 2D de relevo sombreado com rayshader
+# 4. Gerar o mapa 3D de cobertura florestal da Serra do Mar (para rodar agora)
 source("03_mapa_rayshader_ubatuba.R")
+
+# 5. Gerar o mapa 3D de contagem de espécies por área (após preencher lista primária)
+source("04_mapa_rayshader_riqueza_amostragem.R")
 ```
 
 ---
