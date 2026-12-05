@@ -67,23 +67,27 @@ muni_vect <- terra::vect(muni_utm)
 # ------------------------------------------------------------------------------
 # 2. MODELO DIGITAL DE ELEVAÇÃO (SERRA DO MAR -> PLANÍCIE COSTEIRA) RECORTADO
 # ------------------------------------------------------------------------------
-cat("2. Baixando DEM da Serra do Mar (zoom 12 - alta resolucao) e aplicando recorte...\n")
+cat("2. Baixando DEM da Serra do Mar e aplicando recorte exato de Ubatuba...\n")
 
-# Pequeno buffer apenas para o download, depois mascaramos exatamente no limite municipal
 area_dl_wgs <- st_transform(st_as_sf(st_as_sfc(st_bbox(st_buffer(muni_utm, 1500)))), 4326)
 
-dem_raw <- elevatr::get_elev_raster(locations = area_dl_wgs, z = 12, clip = "bbox")
+dem_raw <- elevatr::get_elev_raster(locations = area_dl_wgs, z = 11, clip = "bbox")
 dem_utm <- terra::rast(dem_raw) %>%
   terra::project(paste0("EPSG:", crs_utm), method = "bilinear") %>%
   terra::crop(muni_vect) %>%
   terra::mask(muni_vect)
 
-# Garantir cota minima >= 0 na linha de costa
+# Garantir matriz otimizada (~1200 px no maior eixo) para renderizacao rapida e nitida
+if (max(dim(dem_utm)[1:2]) > 1200) {
+  fator_agg <- ceiling(max(dim(dem_utm)[1:2]) / 1200)
+  dem_utm <- terra::aggregate(dem_utm, fact = fator_agg, fun = "mean", na.rm = TRUE) %>%
+    terra::mask(muni_vect)
+}
+
 dem_utm[dem_utm < 0] <- 0
 
 elmat <- rayshader::raster_to_matrix(dem_utm)
 res_m <- terra::res(dem_utm)[1]
-# Exagero vertical equilibrado (1.5x) para destacar toda a escarpa da Serra do Mar
 z_escala <- res_m / 1.5
 
 message("   Resolucao espacial: ", round(res_m, 1), " m | Matriz: ", nrow(elmat), " x ", ncol(elmat), " px")
@@ -93,11 +97,10 @@ message("   Resolucao espacial: ", round(res_m, 1), " m | Matriz: ", nrow(elmat)
 # ------------------------------------------------------------------------------
 cat("3. Calculando cobertura florestal (0-100%) a partir de imagem orbital...\n")
 
-# Baixar imagem de satelite Esri World Imagery (alta resolucao ~10-20 m)
 tiles <- maptiles::get_tiles(
   x        = area_dl_wgs,
   provider = "Esri.WorldImagery",
-  zoom     = 13,
+  zoom     = 12,
   crop     = TRUE
 )
 
@@ -105,27 +108,20 @@ tiles_utm <- terra::project(tiles, dem_utm, method = "bilinear") %>%
   terra::crop(muni_vect) %>%
   terra::mask(muni_vect)
 
-# Calcular Indice de Folha Verde (GLI = (2G - R - B) / (2G + R + B))
-# Valores altos = mata densa continua (Serra do Mar); baixos = areas urbanas/praias/afloramentos
 r_band <- tiles_utm[[1]]
 g_band <- tiles_utm[[2]]
 b_band <- tiles_utm[[3]]
 
 gli <- (2 * g_band - r_band - b_band) / (2 * g_band + r_band + b_band + 1e-6)
-
-# Combinar GLI + brilho escuro de dossel (matas nativas densas tem verde mais escuro e rico)
 brilho <- (r_band + g_band + b_band) / (3 * 255)
 score_mata <- (gli * 1.4) + (1 - brilho) * 0.25
 
-# Normalizar percentil 2%-98% para escala percentual de Cobertura Florestal (0 a 100%)
 qs <- quantile(terra::values(score_mata), probs = c(0.03, 0.92), na.rm = TRUE)
 cobertura_pct <- ((score_mata - qs[1]) / (qs[2] - qs[1])) * 100
 cobertura_pct <- terra::clamp(cobertura_pct, 0, 100)
 
-# Converter para matriz orientada para rayshader
 fc_mat <- rayshader::raster_to_matrix(cobertura_pct)
 
-# Paleta estilo Terence Teo / Forest Cover Map: Creme (0%) -> Ocre/Dourado (45%) -> Verde Floresta (100%)
 paleta_forest_cover <- colorRampPalette(c(
   "#F5EFE2", # 0%   - Areia / Urbano / Solo exposto
   "#EADBB7", # 20%  - Areas abertas / Restinga rala
@@ -135,35 +131,22 @@ paleta_forest_cover <- colorRampPalette(c(
   "#1A3D1B"  # 100% - Floresta Ombrofila Densa primaria (Serra do Mar)
 ))(256)
 
-# Criar textura RGB a partir da porcentagem de cobertura florestal
-criar_textura_fc <- function(mat_pct, paleta) {
-  idx <- round((mat_pct / 100) * 255) + 1
-  idx[idx < 1] <- 1
-  idx[idx > 256] <- 256
-  cols_rgb <- col2rgb(paleta) / 255
-  nr <- nrow(mat_pct)
-  nc <- ncol(mat_pct)
-  arr <- array(1, dim = c(nc, nr, 3)) # Nota: raster_to_matrix transpoe dimensoes
-  mat_t <- t(idx)
-  for (canal in 1:3) {
-    v <- cols_rgb[canal, as.vector(mat_t)]
-    v[is.na(v)] <- 1
-    arr[, , canal] <- matrix(v, nrow = nc, ncol = nr)
-  }
-  arr
-}
+# Textura nativa do rayshader alinhada pixel-a-pixel com elmat
+tex_floresta <- rayshader::height_shade(
+  fc_mat,
+  texture = paleta_forest_cover,
+  range   = c(0, 100)
+)
 
-tex_floresta <- criar_textura_fc(fc_mat, paleta_forest_cover)
-
-# Aplicar sombreamento topografico realista (ray_shade + ambient_shade) sobre o mapa de mata
+cat("   Calculando sombreamento topografico 3D (ray_shade + ambient_shade)...\n")
 mapa_floresta_3d <- tex_floresta %>%
   rayshader::add_shadow(
-    rayshader::ray_shade(elmat, zscale = z_escala, sunaltitude = 38, sunangle = 315, lambert = TRUE),
+    rayshader::ray_shade(elmat, zscale = z_escala, sunaltitude = 38, sunangle = 315, lambert = TRUE, multicore = TRUE),
     max_darken = 0.48
   ) %>%
   rayshader::add_shadow(
-    rayshader::ambient_shade(elmat, zscale = z_escala, maxsearch = 30),
-    max_darken = 0.42
+    rayshader::ambient_shade(elmat, zscale = z_escala, maxsearch = 25, multicore = TRUE),
+    max_darken = 0.40
   )
 
 # ------------------------------------------------------------------------------
@@ -267,9 +250,9 @@ ok_hq <- tryCatch({
     lightdirection = 305,
     lightaltitude  = 48,
     lightintensity = 650,
-    samples        = 128, # Aumente para 256 ou 512 na versao final de submissao!
-    width          = 2000,
-    height         = 2000,
+    samples        = 64, # Aumente para 256 na versao final de submissao!
+    width          = 1600,
+    height         = 1600,
     interactive    = FALSE,
     clear          = FALSE
   )
