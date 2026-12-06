@@ -1,10 +1,10 @@
 # ==============================================================================
-# MAPA OFICIAL DO MANUSCRITO (RAYSHADER 3D - ESTILO FOREST COVER)
-# Ubatuba/SP: Todas as areas dentro do limite municipal (com e sem mata),
-# Serra do Mar, Oceano Atlantico continuo, Escala Calibrada e Rosa dos Ventos
+# MAPA OFICIAL DO MANUSCRITO (RAYSHADER 3D - FOTORREALISTA / SATÉLITE + DEM)
+# Ubatuba/SP: Ortofoto real Esri.WorldImagery (todas as areas com/sem mata),
+# Relevo 3D Serra do Mar, Oceano Atlantico continuo, Escala e Rosa dos Ventos
 # + Versao B com pontos de encontro e coleta da herpetofauna
 # Lucas Aosf
-# Sat Dec 05 18:28:00 2026 ------------------------------
+# Sat Dec 05 22:12:00 2026 ------------------------------
 # ==============================================================================
 
 # 0. GARANTIR PACOTES INSTALADOS DE FORMA SEGURA (estilo Melanophryniscus) ----
@@ -86,13 +86,13 @@ cat("2. Baixando DEM + batimetria costeira via elevatr e delimitando faixa marin
 hull_suave_utm <- st_buffer(st_convex_hull(st_union(muni_utm)), dist = 3200)
 area_dl_wgs    <- st_transform(st_as_sf(st_as_sfc(st_bbox(st_buffer(hull_suave_utm, 1500)))), 4326)
 
-dem_raw <- elevatr::get_elev_raster(locations = area_dl_wgs, z = 11, clip = "bbox")
+dem_raw <- elevatr::get_elev_raster(locations = area_dl_wgs, z = 12, clip = "bbox")
 dem_full <- terra::rast(dem_raw) %>%
   terra::project(paste0("EPSG:", crs_utm), method = "bilinear") %>%
   terra::crop(terra::vect(hull_suave_utm))
 
-if (max(dim(dem_full)[1:2]) > 1100) {
-  fator_agg <- ceiling(max(dim(dem_full)[1:2]) / 1100)
+if (max(dim(dem_full)[1:2]) > 1250) {
+  fator_agg <- ceiling(max(dim(dem_full)[1:2]) / 1250)
   dem_full <- terra::aggregate(dem_full, fact = fator_agg, fun = "mean", na.rm = TRUE)
 }
 
@@ -103,10 +103,19 @@ viz_rast  <- if (!is.null(viz_utm)) terra::rasterize(terra::vect(viz_utm), dem_f
 
 eh_terra_ubatuba <- !is.na(muni_rast)
 
-# Tudo dentro do hull que NAO e terra de Ubatuba e NAO e terra de municipios vizinhos = Oceano Atlantico!
-# (Caso falhe download de vizinhos, usa fallback por elevacao <= 1.5 m)
+# Tudo dentro do hull que NAO e terra de Ubatuba e NAO e continente vizinho = Oceano Atlantico!
+# Pequenas ilhotas isoladas de municipios vizinhos (< 400 px dentro do mar) sao preenchidas como mar para evitar buracos brancos.
 if (!is.null(viz_rast)) {
-  cand_mar <- is.na(muni_rast) & is.na(viz_rast) & (!is.na(hull_rast))
+  patches_viz <- terra::patches(viz_rast, directions = 8, zeroAsNA = TRUE)
+  freq_viz <- terra::freq(patches_viz)
+  viz_continente <- viz_rast
+  if (!is.null(freq_viz) && nrow(freq_viz) > 0) {
+    ilhotas_viz <- freq_viz$value[freq_viz$count < 400]
+    if (length(ilhotas_viz) > 0) {
+      viz_continente[patches_viz %in% ilhotas_viz] <- NA
+    }
+  }
+  cand_mar <- is.na(muni_rast) & is.na(viz_continente) & (!is.na(hull_rast))
 } else {
   cand_mar <- is.na(muni_rast) & (!is.na(hull_rast)) & (dem_full <= 1.5)
 }
@@ -136,95 +145,79 @@ prof_mar <- terra::mask(dem_full, eh_mar)
 
 elmat <- rayshader::raster_to_matrix(dem_cena)
 res_m <- terra::res(dem_cena)[1]
-z_escala <- res_m / 1.85
+z_escala <- res_m / 1.55
 
 message("   Resolucao espacial: ", round(res_m, 1), " m | Matriz: ", nrow(elmat), " x ", ncol(elmat), " px")
 
 # ------------------------------------------------------------------------------
-# 3. COBERTURA FLORESTAL (0-100%, TODA ÁREA DE UBATUBA) + OCEANO EM PALETA ÚNICA
+# 3. ORTOFOTO REALISTA DE SATÉLITE (ESRI z=13) + OCEANO ATLÂNTICO NATURAL
 # ------------------------------------------------------------------------------
-cat("3. Calculando cobertura florestal (0-100% em todo municipio) e batimetria...\n")
+cat("3. Baixando ortofoto de alta resolucao (Esri.WorldImagery z=13) e compondo textura fotorrealista...\n")
 
 tiles <- maptiles::get_tiles(
   x        = area_dl_wgs,
   provider = "Esri.WorldImagery",
-  zoom     = 12,
+  zoom     = 13,
   crop     = TRUE
 )
 
 tiles_utm <- terra::project(tiles, dem_cena, method = "bilinear") %>%
-  terra::mask(muni_vect)
+  terra::mask(dominio_valido)
 
-r_band <- tiles_utm[[1]]
-g_band <- tiles_utm[[2]]
-b_band <- tiles_utm[[3]]
+to_mat01 <- function(r) {
+  m <- terra::as.matrix(r, wide = TRUE) / 255
+  m[is.na(m)] <- 0
+  pmin(pmax(m, 0), 1)
+}
 
-gli <- (2 * g_band - r_band - b_band) / (2 * g_band + r_band + b_band + 1e-6)
-brilho <- (r_band + g_band + b_band) / (3 * 255)
-score_mata <- (gli * 1.4) + (1 - brilho) * 0.25
+r_m <- to_mat01(tiles_utm[[1]])
+g_m <- to_mat01(tiles_utm[[2]])
+b_m <- to_mat01(tiles_utm[[3]])
 
-qs <- quantile(terra::values(score_mata), probs = c(0.03, 0.92), na.rm = TRUE)
-cobertura_pct <- ((score_mata - qs[1]) / (qs[2] - qs[1])) * 100
-cobertura_pct <- terra::clamp(cobertura_pct, 0, 100)
+# Realce fotografico natural (remove neblina atmosferica e valoriza copas, rochas e praias)
+lum <- 0.299 * r_m + 0.587 * g_m + 0.114 * b_m
+boost_sat <- 1.18
+r_m <- pmin(pmax(lum + (r_m - lum) * boost_sat, 0), 1) ^ 0.96
+g_m <- pmin(pmax(lum + (g_m - lum) * boost_sat, 0), 1) ^ 0.95
+b_m <- pmin(pmax(lum + (b_m - lum) * boost_sat, 0), 1) ^ 0.97
 
-# Garantir que 100% dos pixeis dentro de Ubatuba (inclusive areas sem vegetacao/urbanas/praias) sejam exibidos (0%)
-cobertura_pct[eh_terra_ubatuba & is.na(cobertura_pct)] <- 0
-
-# Batimetria suavizada + distancia da costa para o Oceano Atlantico (sem manchas)
+# Transicao costeira natural da agua do satelite (arrebentacao/enseadas) para oceano profundo suavizado
 dist_costa <- terra::distance(muni_rast) %>% terra::mask(eh_mar)
-dist_suave <- terra::focal(dist_costa, w = 9, fun = "mean", na.rm = TRUE) %>% terra::mask(eh_mar)
-dist_norm  <- terra::clamp(dist_suave / 5500, 0, 1)
-prof_norm  <- terra::clamp(abs(prof_mar) / 40, 0, 1)
-prof_norm[is.na(prof_norm)] <- 0
-indice_mar <- 101 + terra::clamp((dist_norm * 0.90 + prof_norm * 0.10) * 99, 0, 99)
+dist_suave <- terra::focal(dist_costa, w = 13, fun = "mean", na.rm = TRUE) %>% terra::mask(eh_mar)
+d_mat      <- terra::as.matrix(dist_suave, wide = TRUE); d_mat[is.na(d_mat)] <- 0
+d_prof     <- terra::as.matrix(terra::clamp(dist_suave / 9000, 0, 1), wide = TRUE); d_prof[is.na(d_prof)] <- 0
+prof_mat   <- terra::as.matrix(terra::clamp(abs(prof_mar) / 50, 0, 1), wide = TRUE); prof_mat[is.na(prof_mat)] <- 0
 
-paleta_forest_cover <- colorRampPalette(c(
-  "#F5EFE2", "#EADBB7", "#C89D3C", "#6B8E3D", "#2F5D2B", "#1A3D1B"
-))(256)
+pal_mar_real <- col2rgb(colorRampPalette(c(
+  "#4D8AA6", # Enseadas e aguas costeiras claras
+  "#2F6A8A", # Plataforma rasa
+  "#1B4A68", # Aguas intermediarias
+  "#0F324B"  # Oceano Atlantico profundo
+))(256)) / 255
 
-paleta_mar <- colorRampPalette(c(
-  "#84B8CE", # Aguas rasas junto as praias e ilhas
-  "#578FAD", # Enseadas e baias
-  "#346988", # Plataforma costeira media
-  "#1E4964"  # Oceano Atlantico aberto
-))(256)
+ind_mar <- pmin(pmax(round((d_prof * 0.85 + prof_mat * 0.15) * 255) + 1, 1), 256)
+mar_px  <- terra::as.matrix(eh_mar, wide = TRUE); mar_px[is.na(mar_px)] <- FALSE
 
-fc_mat <- rayshader::raster_to_matrix(cobertura_pct)
+# Mistura suave nos primeiros ~280 m da praia para preservar espumas/praias reais do satelite
+w_oceano <- pmin(pmax((d_mat - 60) / 260, 0), 1)
+r_m[mar_px] <- r_m[mar_px] * (1 - w_oceano[mar_px]) + pal_mar_real[1, ind_mar[mar_px]] * w_oceano[mar_px]
+g_m[mar_px] <- g_m[mar_px] * (1 - w_oceano[mar_px]) + pal_mar_real[2, ind_mar[mar_px]] * w_oceano[mar_px]
+b_m[mar_px] <- b_m[mar_px] * (1 - w_oceano[mar_px]) + pal_mar_real[3, ind_mar[mar_px]] * w_oceano[mar_px]
 
-# Passo A: Textura terrestre pura (creme -> ocre -> verde floresta intenso)
-tex_terra <- rayshader::height_shade(fc_mat, texture = paleta_forest_cover, range = c(0, 100))
-
-# Passo B: Textura batimetrica pura e suave do Oceano Atlantico
-mar_mat <- rayshader::raster_to_matrix(terra::ifel(eh_mar, (dist_norm * 0.90 + prof_norm * 0.10) * 100, NA))
-tex_mar <- rayshader::height_shade(mar_mat, texture = paleta_mar, range = c(0, 100))
-
-# Combinar pixel-a-pixel na mesma orientacao nativa (row, col) sem interpolacao cruzada
-mar_px <- terra::as.matrix(eh_mar, wide = TRUE)
-mar_px[is.na(mar_px)] <- FALSE
-tex_combinada <- tex_terra
-for (ch in 1:3) {
-  plano_t <- tex_combinada[, , ch]
-  plano_m <- tex_mar[, , ch]
-  plano_t[mar_px] <- plano_m[mar_px]
-  tex_combinada[, , ch] <- plano_t
-}
-
-if (dim(tex_combinada)[3] == 4) {
-  dom_px <- terra::as.matrix(!is.na(dominio_valido), wide = TRUE)
-  dom_px[is.na(dom_px)] <- FALSE
-  tex_combinada[, , 4] <- ifelse(dom_px, 1, 0)
-}
+dom_px <- terra::as.matrix(!is.na(dominio_valido), wide = TRUE); dom_px[is.na(dom_px)] <- FALSE
+tex_combinada <- array(0, dim = c(nrow(r_m), ncol(r_m), 4))
+tex_combinada[, , 1] <- r_m
+tex_combinada[, , 2] <- g_m
+tex_combinada[, , 3] <- b_m
+tex_combinada[, , 4] <- ifelse(dom_px, 1, 0)
 
 cat("   Aplicando sombreamento topografico 3D (ray_shade + ambient_shade)...\n")
+ray_mat <- rayshader::ray_shade(elmat, zscale = z_escala, sunaltitude = 36, sunangle = 312, lambert = TRUE, multicore = FALSE)
+amb_mat <- rayshader::ambient_shade(elmat, zscale = z_escala, maxsearch = 18, multicore = FALSE)
+
 mapa_oficial_3d <- tex_combinada %>%
-  rayshader::add_shadow(
-    rayshader::ray_shade(elmat, zscale = z_escala, sunaltitude = 38, sunangle = 315, lambert = TRUE, multicore = TRUE),
-    max_darken = 0.48
-  ) %>%
-  rayshader::add_shadow(
-    rayshader::ambient_shade(elmat, zscale = z_escala, maxsearch = 25, multicore = TRUE),
-    max_darken = 0.40
-  )
+  rayshader::add_shadow(ray_mat, max_darken = 0.50) %>%
+  rayshader::add_shadow(amb_mat, max_darken = 0.44)
 
 # Linha sutil demarcando limite municipal de Ubatuba
 overlay_muni <- rayshader::generate_line_overlay(
@@ -232,9 +225,9 @@ overlay_muni <- rayshader::generate_line_overlay(
   extent    = terra::ext(dem_cena),
   heightmap = elmat,
   color     = "#FFFFFF",
-  linewidth = 1.1
+  linewidth = 0.9
 )
-mapa_oficial_3d <- mapa_oficial_3d %>% rayshader::add_overlay(overlay_muni, alphalayer = 0.25)
+mapa_oficial_3d <- mapa_oficial_3d %>% rayshader::add_overlay(overlay_muni, alphalayer = 0.20)
 
 # ------------------------------------------------------------------------------
 # 4. CALIBRAÇÃO CARTOGRÁFICA EXATA (ESCALA EM KM + NORTE VERDADEIRO)
@@ -294,23 +287,29 @@ message("   Calibracao: 10 km = ", round(frac_10km * 100, 1),
 try(rgl::close3d(), silent = TRUE)
 
 # ------------------------------------------------------------------------------
-# 5. COMPONENTES GRÁFICOS EDITORIAIS (BARRA DE LEGENDA, ESCALA SEM CORTE E ROSA)
+# 5. COMPONENTES GRÁFICOS EDITORIAIS (CABEÇALHO/LEGENDA, ESCALA E ROSA)
 # ------------------------------------------------------------------------------
-gerar_barra_legenda_fc <- function(paleta) {
-  df_leg <- tibble(x = seq(0, 100, length.out = 256), y = 1, col = paleta)
-  p_leg <- ggplot(df_leg, aes(x = x, y = y, fill = col)) +
-    geom_tile(height = 0.45) +
-    scale_fill_identity() +
-    scale_x_continuous(breaks = c(0, 25, 50, 75, 100), expand = c(0, 0)) +
-    labs(title = "COBERTURA FLORESTAL (%)", x = NULL, y = NULL) +
+gerar_legenda_pontos_editorial <- function() {
+  df_leg <- tibble(
+    x   = c(1, 3.2, 5.6),
+    y   = 1,
+    col = c("#FF6D00", "#00E5FF", "#D500F9"),
+    lab = c("Ciência Cidadã", "Coleções / Museus", "Literatura / Atlas")
+  )
+  p_leg <- ggplot(df_leg, aes(x = x, y = y)) +
+    geom_point(aes(color = col), size = 4.2) +
+    geom_point(shape = 21, size = 4.2, color = "#1C1C1C", stroke = 0.5, fill = NA) +
+    geom_text(aes(label = lab), x = df_leg$x + 0.28, hjust = 0, family = "serif", size = 3.8, color = "#1C1C1C") +
+    scale_color_identity() +
+    coord_cartesian(xlim = c(0.6, 8.0), ylim = c(0.5, 1.5), clip = "off") +
+    labs(title = "REGISTROS DE HERPETOFAUNA TERRESTRE", x = NULL, y = NULL) +
     theme_void() +
     theme(
-      plot.title  = element_text(family = "serif", size = 13, hjust = 0.5, margin = margin(b = 4), color = "#1C1C1C"),
-      axis.text.x = element_text(family = "serif", size = 12, color = "#1C1C1C", margin = margin(t = 4)),
-      plot.margin = margin(8, 18, 8, 18)
+      plot.title  = element_text(family = "serif", size = 11.5, hjust = 0.5, margin = margin(b = 4), color = "#1C1C1C"),
+      plot.margin = margin(6, 12, 6, 12)
     )
   arq_leg <- tempfile(fileext = ".png")
-  ggsave(arq_leg, p_leg, width = 4.2, height = 0.95, dpi = 300, bg = "transparent")
+  ggsave(arq_leg, p_leg, width = 5.6, height = 0.72, dpi = 300, bg = "transparent")
   arq_leg
 }
 
@@ -382,21 +381,36 @@ gerar_rosa_ventos_editorial <- function(angulo_deg = 0) {
   arq_rosa
 }
 
-compor_layout_oficial <- function(arq_render, arq_final, subtitulo_extra = "SERRA DO MAR E PLANÍCIE COSTEIRA • MATA ATLÂNTICA") {
+compor_layout_oficial <- function(arq_render, arq_final,
+                                  titulo_sup = "MAPA DE RELEVO E PAISAGEM",
+                                  subtitulo_extra = "SERRA DO MAR E PLANÍCIE COSTEIRA • MATA ATLÂNTICA",
+                                  com_legenda_pontos = FALSE) {
   img_mapa <- magick::image_read(arq_render)
   info <- magick::image_info(img_mapa)
   w <- info$width
   h <- info$height
 
-  # 1) Barra de Cobertura Florestal centralizada no topo
-  arq_leg <- gerar_barra_legenda_fc(paleta_forest_cover)
-  img_leg <- magick::image_read(arq_leg) %>%
-    magick::image_scale(paste0(round(w * 0.28), "x"))
-  leg_info <- magick::image_info(img_leg)
-  img_out <- magick::image_composite(
-    img_mapa, img_leg,
-    offset = paste0("+", round((w - leg_info$width) / 2), "+", round(h * 0.028))
-  )
+  # 1) Topo centralizado: legenda dos pontos (Mapa B) ou subtitulo tecnico (Mapa A)
+  if (com_legenda_pontos) {
+    arq_leg <- gerar_legenda_pontos_editorial()
+    img_leg <- magick::image_read(arq_leg) %>%
+      magick::image_scale(paste0(round(w * 0.48), "x"))
+    leg_info <- magick::image_info(img_leg)
+    img_out <- magick::image_composite(
+      img_mapa, img_leg,
+      offset = paste0("+", round((w - leg_info$width) / 2), "+", round(h * 0.025))
+    )
+  } else {
+    img_out <- img_mapa %>%
+      magick::image_annotate(
+        text     = "ORTOFOTO DE SATÉLITE • MODELO DIGITAL DE ELEVAÇÃO 3D",
+        gravity  = "north",
+        location = paste0("+0+", round(h * 0.036)),
+        size     = round(w * 0.013),
+        font     = "Georgia",
+        color    = "#2C2C2C"
+      )
+  }
 
   # 2) Rosa dos Ventos minimalista no canto superior esquerdo
   arq_rosa <- gerar_rosa_ventos_editorial(angulo_norte_deg)
@@ -433,7 +447,7 @@ compor_layout_oficial <- function(arq_render, arq_final, subtitulo_extra = "SERR
   # 5) Bloco editorial serifado no canto inferior direito
   img_out <- img_out %>%
     magick::image_annotate(
-      text     = "MAPA DE COBERTURA FLORESTAL",
+      text     = titulo_sup,
       gravity  = "southeast",
       location = paste0("+", round(w * 0.045), "+", round(h * 0.145)),
       size     = round(w * 0.017), font = "Georgia", color = "#2B2B2B"
@@ -451,15 +465,22 @@ compor_layout_oficial <- function(arq_render, arq_final, subtitulo_extra = "SERR
       size     = round(w * 0.012), font = "Georgia", color = "#4A4A4A"
     )
 
-  magick::image_strip(img_out) %>%
-    magick::image_write(path = arq_final, format = "png", density = "300", compression = "Zip")
-  message("✅ Mapa oficial salvo em: ", arq_final)
+  img_out <- magick::image_strip(img_out)
+  magick::image_write(img_out, path = arq_final, format = "png", density = "300", compression = "Zip")
+
+  # Garantir arquivo <= 1.95 MB para visualizacao imediata em clientes moveis (limite proxy 2 MB)
+  for (fator in c(0.92, 0.85, 0.78)) {
+    if (file.info(arq_final)[["size"]] <= 1950000) break
+    img_red <- magick::image_scale(img_out, paste0(round(w * fator), "x"))
+    magick::image_write(img_red, path = arq_final, format = "png", density = "300", compression = "Zip")
+  }
+  message("✅ Mapa oficial salvo em: ", arq_final, " (", file.info(arq_final)[["size"]], " bytes)")
 }
 
 # ------------------------------------------------------------------------------
-# 6. RENDER FINAL A: MAPA OFICIAL LIMPO (COBERTURA FLORESTAL + MAR + ESCALA + NORTE)
+# 6. RENDER FINAL A: MAPA OFICIAL FOTORREALISTA (SATÉLITE + RELEVO + MAR + ESCALA)
 # ------------------------------------------------------------------------------
-cat("\n5. Renderizando Mapa Oficial A em alta qualidade (render_highquality)...\n")
+cat("\n5. Renderizando Mapa Oficial A fotorrealista (render_highquality)...\n")
 
 mapa_oficial_3d %>%
   rayshader::plot_3d(
@@ -472,7 +493,7 @@ mapa_oficial_3d %>%
     zoom        = zoom_cam,
     solid       = FALSE,
     shadow      = TRUE,
-    shadowdepth = -25,
+    shadowdepth = -40,
     background  = "#FAF8F5"
   )
 
@@ -482,12 +503,14 @@ arq_final_A <- file.path(dir_figs, "Fig_Mapa_A_Cobertura_Florestal_Ubatuba_3D.pn
 tryCatch({
   rayshader::render_highquality(
     filename       = arq_raw_A,
-    lightdirection = 305,
-    lightaltitude  = 48,
-    lightintensity = 650,
-    samples        = 64,
-    width          = 1560,
-    height         = 1300,
+    lightdirection = c(308, 130),
+    lightaltitude  = c(36, 65),
+    lightintensity = c(780, 240),
+    lightcolor     = c("#FFF4E2", "#C7E2FA"),
+    min_variance   = 1e-6,
+    samples        = 80,
+    width          = 1320,
+    height         = 1100,
     interactive    = FALSE,
     clear          = FALSE
   )
@@ -499,7 +522,9 @@ tryCatch({
 compor_layout_oficial(
   arq_raw_A,
   arq_final_A,
-  subtitulo_extra = "SERRA DO MAR E PLANÍCIE COSTEIRA • MATA ATLÂNTICA"
+  titulo_sup         = "MAPA DE RELEVO E PAISAGEM",
+  subtitulo_extra    = "SERRA DO MAR E PLANÍCIE COSTEIRA • MATA ATLÂNTICA",
+  com_legenda_pontos = FALSE
 )
 
 # ------------------------------------------------------------------------------
@@ -554,12 +579,14 @@ if (file.exists(path_pts)) {
   tryCatch({
     rayshader::render_highquality(
       filename       = arq_raw_B,
-      lightdirection = 305,
-      lightaltitude  = 48,
-      lightintensity = 650,
-      samples        = 64,
-      width          = 1560,
-      height         = 1300,
+      lightdirection = c(308, 130),
+      lightaltitude  = c(36, 65),
+      lightintensity = c(780, 240),
+      lightcolor     = c("#FFF4E2", "#C7E2FA"),
+      min_variance   = 1e-6,
+      samples        = 80,
+      width          = 1320,
+      height         = 1100,
       interactive    = FALSE,
       clear          = FALSE
     )
@@ -570,7 +597,9 @@ if (file.exists(path_pts)) {
   compor_layout_oficial(
     arq_raw_B,
     arq_final_B,
-    subtitulo_extra = "REGISTROS VALIDADOS: LARANJA = CIÊNCIA CIDADÃ | CIANO/MAGENTA = COLEÇÕES"
+    titulo_sup         = "DISTRIBUIÇÃO DA HERPETOFAUNA",
+    subtitulo_extra    = "SERRA DO MAR E PLANÍCIE COSTEIRA • MATA ATLÂNTICA",
+    com_legenda_pontos = TRUE
   )
 }
 
