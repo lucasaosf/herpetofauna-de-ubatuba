@@ -136,7 +136,7 @@ prof_mar <- terra::mask(dem_full, eh_mar)
 
 elmat <- rayshader::raster_to_matrix(dem_cena)
 res_m <- terra::res(dem_cena)[1]
-z_escala <- res_m / 1.5
+z_escala <- res_m / 1.6
 
 message("   Resolucao espacial: ", round(res_m, 1), " m | Matriz: ", nrow(elmat), " x ", ncol(elmat), " px")
 
@@ -240,17 +240,17 @@ mapa_oficial_3d <- mapa_oficial_3d %>% rayshader::add_overlay(overlay_muni, alph
 # ------------------------------------------------------------------------------
 cat("\n4. Calibrando escala metrica (0-5-10 km) e direcao exata do Norte Verdadeiro...\n")
 
-theta_cam <- -14
-phi_cam   <- 58
-zoom_cam  <- 0.64
-win_w     <- 1400
-win_h     <- 1400
+theta_cam <- -20
+phi_cam   <- 27
+zoom_cam  <- 0.56
+win_w     <- 1500
+win_h     <- 1250
 
 bb_utm <- sf::st_bbox(muni_utm)
 cx <- mean(c(bb_utm["xmin"], bb_utm["xmax"]))
 cy <- mean(c(bb_utm["ymin"], bb_utm["ymax"]))
 
-ang_rad <- (-theta_cam) * pi / 180
+ang_rad <- theta_cam * pi / 180
 p_orig  <- c(cx, cy)
 p_10km  <- c(cx + 10000 * cos(ang_rad), cy + 10000 * sin(ang_rad))
 p_norte <- c(cx, cy + 10000)
@@ -279,10 +279,9 @@ medir_pixel_ponto <- function(lon_x, lat_y) {
 
 px_A <- medir_pixel_ponto(p_orig[1], p_orig[2])
 px_B <- medir_pixel_ponto(p_10km[1], p_10km[2])
-px_N <- medir_pixel_ponto(p_norte[1], p_norte[2])
 
 frac_10km <- sqrt((px_B["x"] - px_A["x"])^2 + (px_B["y"] - px_A["y"])^2) / px_A["w_img"]
-angulo_norte_deg <- atan2(px_N["x"] - px_A["x"], -(px_N["y"] - px_A["y"])) * 180 / pi
+angulo_norte_deg <- theta_cam
 
 message("   Calibracao: 10 km = ", round(frac_10km * 100, 1),
         "% da largura | Norte = ", round(angulo_norte_deg, 1), " graus")
@@ -411,13 +410,13 @@ compor_layout_oficial <- function(arq_render, arq_final, subtitulo_extra = "SERR
     offset = paste0("+", round(w * 0.045), "+", round(h * 0.042))
   )
 
-  # 4) Rotulo discreto do Oceano Atlantico centralizado dentro da faixa azul marinha
+  # 4) Rotulo discreto do Oceano Atlantico centralizado dentro da faixa azul marinha (visao diagonal)
   img_out <- img_out %>%
     magick::image_annotate(
       text     = "Oceano Atlântico",
       gravity  = "center",
-      location = paste0("+", round(w * 0.095), "+", round(h * 0.110)),
-      degrees  = -42,
+      location = paste0("+", round(w * 0.135), "+", round(h * 0.085)),
+      degrees  = -22,
       size     = round(w * 0.0145),
       style    = "Italic",
       font     = "Georgia",
@@ -479,8 +478,8 @@ tryCatch({
     lightaltitude  = 48,
     lightintensity = 650,
     samples        = 64,
-    width          = 1600,
-    height         = 1600,
+    width          = 1800,
+    height         = 1500,
     interactive    = FALSE,
     clear          = FALSE
   )
@@ -551,8 +550,8 @@ if (file.exists(path_pts)) {
       lightaltitude  = 48,
       lightintensity = 650,
       samples        = 64,
-      width          = 1600,
-      height         = 1600,
+      width          = 1800,
+      height         = 1500,
       interactive    = FALSE,
       clear          = FALSE
     )
