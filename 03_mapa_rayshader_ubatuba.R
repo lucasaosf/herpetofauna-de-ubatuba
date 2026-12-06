@@ -136,7 +136,7 @@ prof_mar <- terra::mask(dem_full, eh_mar)
 
 elmat <- rayshader::raster_to_matrix(dem_cena)
 res_m <- terra::res(dem_cena)[1]
-z_escala <- res_m / 1.6
+z_escala <- res_m / 1.85
 
 message("   Resolucao espacial: ", round(res_m, 1), " m | Matriz: ", nrow(elmat), " x ", ncol(elmat), " px")
 
@@ -170,12 +170,13 @@ cobertura_pct <- terra::clamp(cobertura_pct, 0, 100)
 # Garantir que 100% dos pixeis dentro de Ubatuba (inclusive areas sem vegetacao/urbanas/praias) sejam exibidos (0%)
 cobertura_pct[eh_terra_ubatuba & is.na(cobertura_pct)] <- 0
 
-# Batimetria + distancia da costa para o Oceano Atlantico (escala mapeada para 101..200)
+# Batimetria suavizada + distancia da costa para o Oceano Atlantico (sem manchas)
 dist_costa <- terra::distance(muni_rast) %>% terra::mask(eh_mar)
-dist_norm  <- terra::clamp(dist_costa / 5500, 0, 1)
+dist_suave <- terra::focal(dist_costa, w = 9, fun = "mean", na.rm = TRUE) %>% terra::mask(eh_mar)
+dist_norm  <- terra::clamp(dist_suave / 5500, 0, 1)
 prof_norm  <- terra::clamp(abs(prof_mar) / 40, 0, 1)
 prof_norm[is.na(prof_norm)] <- 0
-indice_mar <- 101 + terra::clamp((dist_norm * 0.65 + prof_norm * 0.35) * 99, 0, 99)
+indice_mar <- 101 + terra::clamp((dist_norm * 0.90 + prof_norm * 0.10) * 99, 0, 99)
 
 paleta_forest_cover <- colorRampPalette(c(
   "#F5EFE2", "#EADBB7", "#C89D3C", "#6B8E3D", "#2F5D2B", "#1A3D1B"
@@ -193,8 +194,8 @@ fc_mat <- rayshader::raster_to_matrix(cobertura_pct)
 # Passo A: Textura terrestre pura (creme -> ocre -> verde floresta intenso)
 tex_terra <- rayshader::height_shade(fc_mat, texture = paleta_forest_cover, range = c(0, 100))
 
-# Passo B: Textura batimetrica pura do Oceano Atlantico
-mar_mat <- rayshader::raster_to_matrix(terra::ifel(eh_mar, (dist_norm * 0.65 + prof_norm * 0.35) * 100, NA))
+# Passo B: Textura batimetrica pura e suave do Oceano Atlantico
+mar_mat <- rayshader::raster_to_matrix(terra::ifel(eh_mar, (dist_norm * 0.90 + prof_norm * 0.10) * 100, NA))
 tex_mar <- rayshader::height_shade(mar_mat, texture = paleta_mar, range = c(0, 100))
 
 # Combinar pixel-a-pixel na mesma orientacao nativa (row, col) sem interpolacao cruzada
@@ -240,9 +241,10 @@ mapa_oficial_3d <- mapa_oficial_3d %>% rayshader::add_overlay(overlay_muni, alph
 # ------------------------------------------------------------------------------
 cat("\n4. Calibrando escala metrica (0-5-10 km) e direcao exata do Norte Verdadeiro...\n")
 
-theta_cam <- -20
-phi_cam   <- 27
-zoom_cam  <- 0.56
+theta_cam <- -36
+phi_cam   <- 17
+fov_cam   <- 20
+zoom_cam  <- 0.37
 win_w     <- 1500
 win_h     <- 1250
 
@@ -258,7 +260,7 @@ p_norte <- c(cx, cy + 10000)
 try(rgl::close3d(), silent = TRUE)
 mapa_oficial_3d %>%
   rayshader::plot_3d(
-    heightmap = elmat, zscale = z_escala, fov = 0,
+    heightmap = elmat, zscale = z_escala, fov = fov_cam,
     theta = theta_cam, phi = phi_cam,
     windowsize = c(win_w, win_h), zoom = zoom_cam,
     solid = FALSE, shadow = FALSE, background = "#FFFFFF"
@@ -267,7 +269,7 @@ mapa_oficial_3d %>%
 medir_pixel_ponto <- function(lon_x, lat_y) {
   rayshader::render_points(
     extent = terra::ext(dem_cena), lat = lat_y, long = lon_x,
-    altitude = 1500, zscale = z_escala, color = "#FF0000", size = 14, clear_previous = TRUE
+    altitude = 1400, zscale = z_escala, color = "#FF0000", size = 14, clear_previous = TRUE
   )
   f_tmp <- tempfile(fileext = ".png")
   rayshader::render_snapshot(filename = f_tmp, clear = FALSE)
@@ -279,9 +281,12 @@ medir_pixel_ponto <- function(lon_x, lat_y) {
 
 px_A <- medir_pixel_ponto(p_orig[1], p_orig[2])
 px_B <- medir_pixel_ponto(p_10km[1], p_10km[2])
+px_N <- medir_pixel_ponto(p_norte[1], p_norte[2])
 
 frac_10km <- sqrt((px_B["x"] - px_A["x"])^2 + (px_B["y"] - px_A["y"])^2) / px_A["w_img"]
-angulo_norte_deg <- theta_cam
+dx_norte  <- px_N["x"] - px_A["x"]
+dy_norte  <- px_A["y"] - px_N["y"]
+angulo_norte_deg <- atan2(dx_norte, dy_norte) * 180 / pi
 
 message("   Calibracao: 10 km = ", round(frac_10km * 100, 1),
         "% da largura | Norte = ", round(angulo_norte_deg, 1), " graus")
@@ -337,7 +342,9 @@ gerar_barra_escala_editorial <- function(largura_10km_px) {
 gerar_rosa_ventos_editorial <- function(angulo_deg = 0) {
   ang <- (-angulo_deg) * pi / 180
   rot <- function(x, y) {
-    tibble(x = x * cos(ang) - y * sin(ang), y = x * sin(ang) + y * cos(ang))
+    xr <- x * cos(ang) - y * sin(ang)
+    yr <- x * sin(ang) + y * cos(ang)
+    tibble(x = xr, y = yr)
   }
 
   p_n_esq <- rot(c(0, -0.16, 0), c(1.0, 0.16, 0))
@@ -410,13 +417,13 @@ compor_layout_oficial <- function(arq_render, arq_final, subtitulo_extra = "SERR
     offset = paste0("+", round(w * 0.045), "+", round(h * 0.042))
   )
 
-  # 4) Rotulo discreto do Oceano Atlantico centralizado dentro da faixa azul marinha (visao diagonal)
+  # 4) Rotulo discreto do Oceano Atlantico centralizado dentro da faixa azul marinha (visao diagonal 3D)
   img_out <- img_out %>%
     magick::image_annotate(
       text     = "Oceano Atlântico",
       gravity  = "center",
-      location = paste0("+", round(w * 0.135), "+", round(h * 0.085)),
-      degrees  = -22,
+      location = paste0("+", round(w * 0.145), "+", round(h * 0.115)),
+      degrees  = -33,
       size     = round(w * 0.0145),
       style    = "Italic",
       font     = "Georgia",
@@ -457,7 +464,7 @@ mapa_oficial_3d %>%
   rayshader::plot_3d(
     heightmap   = elmat,
     zscale      = z_escala,
-    fov         = 0,
+    fov         = fov_cam,
     theta       = theta_cam,
     phi         = phi_cam,
     windowsize  = c(win_w, win_h),
