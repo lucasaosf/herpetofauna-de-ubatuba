@@ -237,23 +237,37 @@ cat("\n4. Calibrando escala metrica (0-5-10 km) e direcao exata do Norte Verdade
 theta_cam <- -36
 phi_cam   <- 17
 fov_cam   <- 20
-zoom_cam  <- 0.37
-win_w     <- 1500
-win_h     <- 1250
+zoom_cam  <- 0.39
+win_w     <- 960
+win_h     <- 800
 
 bb_utm <- sf::st_bbox(muni_utm)
 cx <- mean(c(bb_utm["xmin"], bb_utm["xmax"]))
 cy <- mean(c(bb_utm["ymin"], bb_utm["ymax"]))
 
+# Centro costeiro da area de estudo para calibracao exata ao nivel do mar / planicie
+p_orig_utm <- c(cx + 1500, cy - 2500)
+p_orig_wgs <- sf::st_coordinates(sf::st_transform(sf::st_sfc(sf::st_point(p_orig_utm), crs = crs_utm), 4326))
+lon0 <- p_orig_wgs[1]; lat0 <- p_orig_wgs[2]
+
 ang_rad <- theta_cam * pi / 180
-p_orig  <- c(cx, cy)
-p_10km  <- c(cx + 10000 * cos(ang_rad), cy + 10000 * sin(ang_rad))
-p_norte <- c(cx, cy + 10000)
+p_10km  <- c(p_orig_utm[1] + 10000 * cos(ang_rad), p_orig_utm[2] + 10000 * sin(ang_rad))
+p_norte <- as.numeric(sf::st_coordinates(sf::st_transform(
+  sf::st_sfc(sf::st_point(c(lon0, lat0 + 10000 / 110750)), crs = 4326), crs_utm
+)))
+p_leste <- as.numeric(sf::st_coordinates(sf::st_transform(
+  sf::st_sfc(sf::st_point(c(lon0 + 10000 / (111320 * cos(lat0 * pi / 180)), lat0)), crs = 4326), crs_utm
+)))
+
+# Calibracao direta no render_highquality() sobre plano z=0 (proporcao exata 6:5, zero oclusao e zero corte de janela)
+elmat_flat <- elmat
+elmat_flat[!is.na(elmat_flat)] <- 0
+tex_flat <- rayshader::height_shade(elmat_flat)
 
 try(rgl::close3d(), silent = TRUE)
-mapa_oficial_3d %>%
+tex_flat %>%
   rayshader::plot_3d(
-    heightmap = elmat, zscale = z_escala, fov = fov_cam,
+    heightmap = elmat_flat, zscale = z_escala, fov = fov_cam,
     theta = theta_cam, phi = phi_cam,
     windowsize = c(win_w, win_h), zoom = zoom_cam,
     solid = FALSE, shadow = FALSE, background = "#FFFFFF"
@@ -262,27 +276,40 @@ mapa_oficial_3d %>%
 medir_pixel_ponto <- function(lon_x, lat_y) {
   rayshader::render_points(
     extent = terra::ext(dem_cena), lat = lat_y, long = lon_x,
-    altitude = 1400, zscale = z_escala, color = "#FF0000", size = 14, clear_previous = TRUE
+    altitude = 15, zscale = z_escala, color = "#FF0000", size = 18, clear_previous = TRUE
   )
   f_tmp <- tempfile(fileext = ".png")
-  rayshader::render_snapshot(filename = f_tmp, clear = FALSE)
+  rayshader::render_highquality(
+    filename = f_tmp, samples = 4, width = 660, height = 550,
+    light = FALSE, interactive = FALSE, clear = FALSE
+  )
   img <- png::readPNG(f_tmp)
-  mask <- (img[, , 1] > 0.85) & (img[, , 2] < 0.20) & (img[, , 3] < 0.20)
+  mask <- (img[, , 1] > 0.70) & (img[, , 2] < 0.25) & (img[, , 3] < 0.25)
   rc <- which(mask, arr.ind = TRUE)
   c(x = mean(rc[, 2]), y = mean(rc[, 1]), w_img = ncol(img))
 }
 
-px_A <- medir_pixel_ponto(p_orig[1], p_orig[2])
+px_A <- medir_pixel_ponto(p_orig_utm[1], p_orig_utm[2])
 px_B <- medir_pixel_ponto(p_10km[1], p_10km[2])
 px_N <- medir_pixel_ponto(p_norte[1], p_norte[2])
+px_E <- medir_pixel_ponto(p_leste[1], p_leste[2])
 
 frac_10km <- sqrt((px_B["x"] - px_A["x"])^2 + (px_B["y"] - px_A["y"])^2) / px_A["w_img"]
-dx_norte  <- px_N["x"] - px_A["x"]
-dy_norte  <- px_A["y"] - px_N["y"]
-angulo_norte_deg <- atan2(dx_norte, dy_norte) * 180 / pi
 
-message("   Calibracao: 10 km = ", round(frac_10km * 100, 1),
-        "% da largura | Norte = ", round(angulo_norte_deg, 1), " graus")
+vec_N_px <- c(px_N["x"] - px_A["x"], px_A["y"] - px_N["y"])
+vec_E_px <- c(px_E["x"] - px_A["x"], px_A["y"] - px_E["y"])
+len_N_px <- sqrt(sum(vec_N_px^2))
+len_E_px <- sqrt(sum(vec_E_px^2))
+
+vE_dir <- as.numeric(vec_E_px / len_E_px)
+vN_dir <- as.numeric(vec_N_px / len_E_px)
+
+angulo_norte_deg <- atan2(vec_N_px[1], vec_N_px[2]) * 180 / pi
+angulo_leste_deg <- atan2(vec_E_px[1], vec_E_px[2]) * 180 / pi
+
+message("   Calibracao real (render_highquality 6:5): 10 km = ", round(frac_10km * 100, 1),
+        "% da largura | Norte = ", round(angulo_norte_deg, 1),
+        " graus | Leste = ", round(angulo_leste_deg, 1), " graus")
 
 try(rgl::close3d(), silent = TRUE)
 
@@ -316,49 +343,46 @@ gerar_legenda_pontos_editorial <- function() {
 gerar_barra_escala_editorial <- function(largura_10km_px) {
   df_seg <- tibble(
     xmin = c(0, 5), xmax = c(5, 10),
-    ymin = 0, ymax = 0.30,
+    ymin = 0, ymax = 0.22,
     fill = c("#1C1C1C", "#FAF8F5")
   )
-  df_lbl <- tibble(x = c(0, 5, 10), lab = c("0", "5", "10 km"), hjust = c(0.5, 0.5, 0.28))
+  df_lbl <- tibble(x = c(0, 5, 10), lab = c("0", "5", "10 km"), hjust = c(0.5, 0.5, 0.26))
 
   p_esc <- ggplot() +
     geom_rect(data = df_seg, aes(xmin = xmin, xmax = xmax, ymin = ymin, ymax = ymax, fill = fill),
-              color = "#1C1C1C", linewidth = 0.55) +
+              color = "#1C1C1C", linewidth = 0.50) +
     scale_fill_identity() +
-    geom_text(data = df_lbl, aes(x = x, y = -0.35, label = lab, hjust = hjust),
-              family = "serif", size = 4.0, color = "#1C1C1C") +
-    coord_cartesian(xlim = c(-0.8, 14.5), ylim = c(-0.85, 0.50), clip = "off") +
+    geom_text(data = df_lbl, aes(x = x, y = -0.32, label = lab, hjust = hjust),
+              family = "serif", size = 3.8, color = "#1C1C1C") +
+    coord_cartesian(xlim = c(-0.8, 14.5), ylim = c(-0.78, 0.42), clip = "off") +
     theme_void() +
     theme(plot.margin = margin(0, 0, 0, 0))
 
   arq_esc <- tempfile(fileext = ".png")
   larg_total_px <- round(largura_10km_px / (10 / 15.3))
-  ggsave(arq_esc, p_esc, width = larg_total_px / 300, height = (larg_total_px * 0.24) / 300,
+  ggsave(arq_esc, p_esc, width = larg_total_px / 300, height = (larg_total_px * 0.20) / 300,
          dpi = 300, bg = "transparent")
   arq_esc
 }
 
-gerar_rosa_ventos_editorial <- function(angulo_deg = 0) {
-  ang <- (-angulo_deg) * pi / 180
-  rot <- function(x, y) {
-    xr <- x * cos(ang) - y * sin(ang)
-    yr <- x * sin(ang) + y * cos(ang)
-    tibble(x = xr, y = yr)
+gerar_rosa_ventos_editorial <- function(vN, vE) {
+  tr <- function(u, v) {
+    tibble(x = u * vE[1] + v * vN[1], y = u * vE[2] + v * vN[2])
   }
 
-  p_n_esq <- rot(c(0, -0.16, 0), c(1.0, 0.16, 0))
-  p_n_dir <- rot(c(0,  0.16, 0), c(1.0, 0.16, 0))
-  p_s_esq <- rot(c(0, -0.13, 0), c(-0.78, -0.13, 0))
-  p_s_dir <- rot(c(0,  0.13, 0), c(-0.78, -0.13, 0))
-  p_e_sup <- rot(c(0.75, 0.13, 0), c(0,  0.13, 0))
-  p_e_inf <- rot(c(0.75, 0.13, 0), c(0, -0.13, 0))
-  p_w_sup <- rot(c(-0.75, -0.13, 0), c(0,  0.13, 0))
-  p_w_inf <- rot(c(-0.75, -0.13, 0), c(0, -0.13, 0))
+  p_n_esq <- tr(c(0, -0.15, 0), c(1.0, 0.15, 0))
+  p_n_dir <- tr(c(0,  0.15, 0), c(1.0, 0.15, 0))
+  p_s_esq <- tr(c(0, -0.15, 0), c(-0.90, -0.15, 0))
+  p_s_dir <- tr(c(0,  0.15, 0), c(-0.90, -0.15, 0))
+  p_e_sup <- tr(c(0.85, 0.15, 0), c(0,  0.15, 0))
+  p_e_inf <- tr(c(0.85, 0.15, 0), c(0, -0.15, 0))
+  p_w_sup <- tr(c(-0.85, -0.15, 0), c(0,  0.15, 0))
+  p_w_inf <- tr(c(-0.85, -0.15, 0), c(0, -0.15, 0))
 
-  pos_N <- rot(0, 1.24)
-  pos_S <- rot(0, -0.98)
-  pos_E <- rot(0.95, 0)
-  pos_W <- rot(-0.95, 0)
+  pos_N <- tr(0, 1.32)
+  pos_S <- tr(0, -1.18)
+  pos_E <- tr(1.06, 0)
+  pos_W <- tr(-1.06, 0)
 
   p_rosa <- ggplot() +
     geom_polygon(data = p_n_esq, aes(x, y), fill = "#1C1C1C", color = "#1C1C1C", linewidth = 0.35) +
@@ -369,15 +393,15 @@ gerar_rosa_ventos_editorial <- function(angulo_deg = 0) {
     geom_polygon(data = p_e_inf, aes(x, y), fill = "#FAF8F5", color = "#1C1C1C", linewidth = 0.35) +
     geom_polygon(data = p_w_inf, aes(x, y), fill = "#1C1C1C", color = "#1C1C1C", linewidth = 0.35) +
     geom_polygon(data = p_w_sup, aes(x, y), fill = "#FAF8F5", color = "#1C1C1C", linewidth = 0.35) +
-    annotate("text", x = pos_N$x, y = pos_N$y, label = "N", family = "serif", fontface = "bold", size = 5.2, color = "#111111") +
-    annotate("text", x = pos_S$x, y = pos_S$y, label = "S", family = "serif", size = 3.2, color = "#444444") +
-    annotate("text", x = pos_E$x, y = pos_E$y, label = "L", family = "serif", size = 3.2, color = "#444444") +
-    annotate("text", x = pos_W$x, y = pos_W$y, label = "O", family = "serif", size = 3.2, color = "#444444") +
-    coord_equal(xlim = c(-1.45, 1.45), ylim = c(-1.45, 1.45), clip = "off") +
+    annotate("text", x = pos_N$x, y = pos_N$y, label = "N", family = "serif", fontface = "bold", size = 5.8, color = "#111111") +
+    annotate("text", x = pos_S$x, y = pos_S$y, label = "S", family = "serif", size = 3.8, color = "#444444") +
+    annotate("text", x = pos_E$x, y = pos_E$y, label = "L", family = "serif", size = 3.8, color = "#444444") +
+    annotate("text", x = pos_W$x, y = pos_W$y, label = "O", family = "serif", size = 3.8, color = "#444444") +
+    coord_equal(xlim = c(-1.45, 1.45), ylim = c(-0.95, 0.95), clip = "off") +
     theme_void()
 
   arq_rosa <- tempfile(fileext = ".png")
-  ggsave(arq_rosa, p_rosa, width = 2.0, height = 2.0, dpi = 300, bg = "transparent")
+  ggsave(arq_rosa, p_rosa, width = 2.4, height = 1.65, dpi = 300, bg = "transparent")
   arq_rosa
 }
 
@@ -412,23 +436,23 @@ compor_layout_oficial <- function(arq_render, arq_final,
       )
   }
 
-  # 2) Rosa dos Ventos minimalista no canto superior esquerdo
-  arq_rosa <- gerar_rosa_ventos_editorial(angulo_norte_deg)
+  # 2) Rosa dos Ventos 3D projetada no plano exato do terreno (canto superior esquerdo)
+  arq_rosa <- gerar_rosa_ventos_editorial(vN_dir, vE_dir)
   img_rosa <- magick::image_read(arq_rosa) %>%
-    magick::image_scale(paste0(round(w * 0.11), "x"))
+    magick::image_scale(paste0(round(w * 0.145), "x"))
   img_out <- magick::image_composite(
     img_out, img_rosa,
-    offset = paste0("+", round(w * 0.045), "+", round(h * 0.045))
+    offset = paste0("+", round(w * 0.040), "+", round(h * 0.042))
   )
 
-  # 3) Barra de Escala metrica calibrada (0 - 5 - 10 km) no canto inferior esquerdo
+  # 3) Barra de Escala metrica real calibrada na faixa costeira (0 - 5 - 10 km)
   larg_10km <- round(w * frac_10km)
   arq_esc <- gerar_barra_escala_editorial(larg_10km)
   img_esc <- magick::image_read(arq_esc)
   img_out <- magick::image_composite(
     img_out, img_esc,
     gravity = "southwest",
-    offset = paste0("+", round(w * 0.045), "+", round(h * 0.042))
+    offset = paste0("+", round(w * 0.042), "+", round(h * 0.025))
   )
 
   # 4) Rotulo discreto do Oceano Atlantico centralizado dentro da faixa azul marinha (visao diagonal 3D)
