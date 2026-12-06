@@ -451,7 +451,8 @@ compor_layout_oficial <- function(arq_render, arq_final, subtitulo_extra = "SERR
       size     = round(w * 0.012), font = "Georgia", color = "#4A4A4A"
     )
 
-  magick::image_write(img_out, path = arq_final, format = "png", density = "300")
+  magick::image_strip(img_out) %>%
+    magick::image_write(path = arq_final, format = "png", density = "300", compression = "Zip")
   message("✅ Mapa oficial salvo em: ", arq_final)
 }
 
@@ -485,8 +486,8 @@ tryCatch({
     lightaltitude  = 48,
     lightintensity = 650,
     samples        = 64,
-    width          = 1800,
-    height         = 1500,
+    width          = 1560,
+    height         = 1300,
     interactive    = FALSE,
     clear          = FALSE
   )
@@ -557,8 +558,8 @@ if (file.exists(path_pts)) {
       lightaltitude  = 48,
       lightintensity = 650,
       samples        = 64,
-      width          = 1800,
-      height         = 1500,
+      width          = 1560,
+      height         = 1300,
       interactive    = FALSE,
       clear          = FALSE
     )
