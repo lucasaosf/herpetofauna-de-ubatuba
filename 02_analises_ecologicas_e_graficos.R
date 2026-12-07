@@ -382,7 +382,7 @@ checklist_master <- ref_taxa %>%
     `Lista Secundária (Total)` = registros_secundaria_total,
     `Ciência Cidadã (iNat/GBIF)` = n_ciencia_cidada,
     `speciesLink CRIA` = n_specieslink,
-    `Atlas Nogueira et al.` = n_nogueira_snakes,
+    `Literatura (Nogueira et al.)` = n_nogueira_snakes,
     `Outros Museus` = n_museus_outros,
     `Faixa Altitudinal Amostrada` = faixa_altitudinal,
     `IUCN (Global)` = iucn_status,

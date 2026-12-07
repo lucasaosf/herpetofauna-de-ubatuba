@@ -342,17 +342,17 @@ gerar_barra_legenda_fc <- function(paleta) {
 
 gerar_legenda_pontos_editorial <- function() {
   df_leg <- tibble(
-    x   = c(1, 3.2, 5.6),
+    x   = c(1.0, 3.25, 5.75),
     y   = 1,
     col = c("#FF6D00", "#00E5FF", "#D500F9"),
-    lab = c("Ciência Cidadã", "Coleções / Museus", "Literatura / Atlas")
+    lab = c("Ciência Cidadã", "Coleções / Museus", "Literatura")
   )
   p_leg <- ggplot(df_leg, aes(x = x, y = y)) +
     geom_point(aes(color = col), size = 4.2) +
     geom_point(shape = 21, size = 4.2, color = "#1C1C1C", stroke = 0.5, fill = NA) +
     geom_text(aes(label = lab), x = df_leg$x + 0.28, hjust = 0, family = "serif", size = 3.8, color = "#1C1C1C") +
     scale_color_identity() +
-    coord_cartesian(xlim = c(0.6, 8.0), ylim = c(0.5, 1.5), clip = "off") +
+    coord_cartesian(xlim = c(0.6, 7.4), ylim = c(0.5, 1.5), clip = "off") +
     labs(title = "REGISTROS DE HERPETOFAUNA TERRESTRE", x = NULL, y = NULL) +
     theme_void() +
     theme(
@@ -586,9 +586,11 @@ if (file.exists(path_pts)) {
     filter(!is.na(decimalLatitude) & !is.na(decimalLongitude)) %>%
     mutate(
       tipo_registro = case_when(
-        str_detect(coalesce(source, ""), regex("Ciência Cidadã|iNaturalist|HumanObservation", ignore_case = TRUE)) ~ "Ciência Cidadã",
-        str_detect(coalesce(source, ""), regex("Nogueira|Literatura", ignore_case = TRUE)) ~ "Literatura / Atlas",
-        TRUE ~ "Coleções / Museus"
+        str_detect(coalesce(source, ""), regex("Nogueira|Literatura|Atlas", ignore_case = TRUE)) ~ "Literatura",
+        str_detect(coalesce(source, ""), regex("Coleç|Museu|speciesLink", ignore_case = TRUE)) |
+          str_detect(coalesce(basisOfRecord, ""), regex("PRESERVED.?SPECIMEN|MACHINE.?OBSERVATION", ignore_case = TRUE)) |
+          str_detect(coalesce(institutionCode, ""), regex("UNICAMP|ZUEC|IBSP|MNRJ|MZUSP|MCP|ICMBio", ignore_case = TRUE)) ~ "Coleções / Museus",
+        TRUE ~ "Ciência Cidadã"
       )
     )
 
@@ -600,7 +602,7 @@ if (file.exists(path_pts)) {
 
   idx_cc  <- pts_utm$tipo_registro == "Ciência Cidadã"
   idx_mus <- pts_utm$tipo_registro == "Coleções / Museus"
-  idx_lit <- pts_utm$tipo_registro == "Literatura / Atlas"
+  idx_lit <- pts_utm$tipo_registro == "Literatura"
 
   if (any(idx_cc)) {
     rayshader::render_points(

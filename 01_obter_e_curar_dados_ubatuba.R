@@ -291,7 +291,8 @@ dwc_gbif <- function(df, classe_nome) {
     mutate(
       source = case_when(
         str_detect(coalesce(datasetName, ""), regex("iNaturalist", ignore_case = TRUE)) ~ "Ciência Cidadã (iNat via GBIF)",
-        str_detect(coalesce(basisOfRecord, ""), regex("PreservedSpecimen", ignore_case = TRUE)) ~ "Coleções de Museu (GBIF)",
+        str_detect(coalesce(basisOfRecord, ""), regex("PRESERVED.?SPECIMEN|MACHINE.?OBSERVATION", ignore_case = TRUE)) |
+          str_detect(coalesce(institutionCode, ""), regex("UNICAMP|ZUEC|IBSP|MNRJ|MZUSP|MCP|ICMBio", ignore_case = TRUE)) ~ "Coleções de Museu (GBIF)",
         TRUE ~ "Ciência Cidadã (GBIF)"
       )
     )
