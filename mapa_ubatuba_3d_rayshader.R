@@ -183,6 +183,32 @@ cobertura_pct <- terra::clamp(cobertura_pct, 0, 100)
 
 cobertura_pct[eh_terra_ubatuba & is.na(cobertura_pct)] <- 0
 
+# Cidadezinha simulada em 3D nas areas urbanas da planicie costeira
+decliv <- terra::terrain(dem_cena, v = "slope", unit = "degrees")
+eh_urbano <- eh_terra_ubatuba & (cobertura_pct < 28) & (dem_cena >= 1.5) & (dem_cena <= 60) & (decliv < 14)
+eh_urbano[is.na(eh_urbano)] <- FALSE
+
+urb_px <- terra::as.matrix(eh_urbano, wide = TRUE); urb_px[is.na(urb_px)] <- FALSE
+nr <- nrow(urb_px); nc <- ncol(urb_px)
+urb_dens <- terra::focal(terra::ifel(eh_urbano, 1, 0), w = 7, fun = "mean", na.rm = TRUE)
+dens_px  <- terra::as.matrix(urb_dens, wide = TRUE); dens_px[is.na(dens_px)] <- 0
+
+set.seed(2026)
+rr <- matrix(seq_len(nr), nrow = nr, ncol = nc)
+cc <- matrix(seq_len(nc), nrow = nr, ncol = nc, byrow = TRUE)
+eh_rua   <- ((rr %% 3) == 0) | ((cc %% 3) == 0)
+eh_bloco <- urb_px & (!eh_rua)
+eh_bloco[eh_bloco] <- runif(sum(eh_bloco)) > 0.16
+
+alt_urb_px <- matrix(0, nrow = nr, ncol = nc)
+idx_b <- which(eh_bloco)
+alt_urb_px[idx_b] <- runif(length(idx_b), 24, 58) * (0.72 + 0.60 * dens_px[idx_b])
+
+urb_add_rast <- terra::rast(dem_cena)
+terra::values(urb_add_rast) <- as.vector(t(alt_urb_px))
+dem_urb_cena <- dem_cena + urb_add_rast
+elmat <- rayshader::raster_to_matrix(dem_urb_cena)
+
 dist_costa <- terra::distance(muni_rast) %>% terra::mask(eh_mar)
 dist_suave <- terra::focal(dist_costa, w = 13, fun = "mean", na.rm = TRUE) %>% terra::mask(eh_mar)
 dist_norm  <- terra::clamp(dist_suave / 9000, 0, 1)
@@ -215,6 +241,17 @@ for (ch in 1:3) {
   tex_combinada[, , ch] <- plano_t
 }
 
+eh_rua_urb <- urb_px & (!eh_bloco)
+tex_combinada[, , 1][eh_rua_urb] <- 0.56
+tex_combinada[, , 2][eh_rua_urb] <- 0.55
+tex_combinada[, , 3][eh_rua_urb] <- 0.52
+
+pal_tetos <- col2rgb(c("#EFEAE0", "#DDD4C4", "#C89578", "#B4BAC0", "#E3DACB")) / 255
+idx_t <- sample(1:5, length(idx_b), replace = TRUE, prob = c(0.32, 0.25, 0.16, 0.14, 0.13))
+tex_combinada[, , 1][idx_b] <- pal_tetos[1, idx_t]
+tex_combinada[, , 2][idx_b] <- pal_tetos[2, idx_t]
+tex_combinada[, , 3][idx_b] <- pal_tetos[3, idx_t]
+
 if (dim(tex_combinada)[3] == 4) {
   dom_px <- terra::as.matrix(!is.na(dominio_valido), wide = TRUE); dom_px[is.na(dom_px)] <- FALSE
   tex_combinada[, , 4] <- ifelse(dom_px, 1, 0)
@@ -225,8 +262,8 @@ ray_mat <- rayshader::ray_shade(elmat, zscale = z_escala, sunaltitude = 36, suna
 amb_mat <- rayshader::ambient_shade(elmat, zscale = z_escala, maxsearch = 18, multicore = FALSE)
 
 mapa_oficial_3d <- tex_combinada %>%
-  rayshader::add_shadow(ray_mat, max_darken = 0.50) %>%
-  rayshader::add_shadow(amb_mat, max_darken = 0.42)
+  rayshader::add_shadow(ray_mat, max_darken = 0.52) %>%
+  rayshader::add_shadow(amb_mat, max_darken = 0.46)
 
 overlay_muni <- rayshader::generate_line_overlay(
   geometry  = muni_utm,
